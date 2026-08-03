@@ -33,7 +33,7 @@ export class MapperLoader {
   }
 
   async loadMapperWithReason(rawDevice: any, config: ProviderConfig): Promise<MapperLoadResult> {
-    const url = process.env.MAPPER_LOADER_URL || await this.systemConfigDAO.getMapperLoaderUrl();
+    const url = await this.systemConfigDAO.getMapperLoaderUrl() || process.env.MAPPER_LOADER_URL;
     const { provider, deviceModel } = rawDevice;
     if (!url) {
       console.error('[MapperLoader] MAPPER_LOADER_URL is not configured');

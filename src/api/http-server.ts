@@ -124,7 +124,7 @@ export function startHttpServer(port: number, dm: DeviceManager): http.Server {
 
   app.get('/system/mapper-loader-url', async (_req, res) => {
     try {
-      const url = process.env.MAPPER_LOADER_URL || await systemConfigDAO.getMapperLoaderUrl() || '';
+      const url = await systemConfigDAO.getMapperLoaderUrl() || process.env.MAPPER_LOADER_URL || '';
       res.json({ url });
     } catch (e) {
       res.status(400).json({ ok: false, error: String(e) });
