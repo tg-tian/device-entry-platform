@@ -41,6 +41,10 @@ export class DeviceManager extends EventEmitter {
     return await this.shadowManager.getAll();
   }
 
+  async getDevice(deviceId: string): Promise<DeviceShadow | undefined> {
+    return this.shadowManager.get(deviceId);
+  }
+
   /**
    * 根据发现信息创建或登记设备影子。
    * @param device 设备发现阶段上报的原始信息。
@@ -58,6 +62,7 @@ export class DeviceManager extends EventEmitter {
       metadata: { lastUpdated: Date.now(), isOnline: true, version: 1 }
     };
     await this.shadowManager.addDevice(shadow);
+    this.emit('device.discovery', { ...device, ...await this.shadowManager.get(device.deviceId) });
   }
 
   /**

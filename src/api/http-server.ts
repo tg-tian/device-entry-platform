@@ -5,6 +5,7 @@ import { ShadowDAO } from '../dao/shadow-dao';
 import { ProviderDAO } from '../dao/provider-dao';
 import { SystemConfigDAO } from '../dao/system-config-dao';
 import { DeviceManager } from '../device-manager/device-manager';
+import { isDeviceVisible, loadVisibleModelIds, requireUserId } from './user-device-access';
 
 /**
  * 启动对外提供设备、影子和供应商接口的 HTTP 服务。
@@ -20,41 +21,78 @@ export function startHttpServer(port: number, dm: DeviceManager): http.Server {
   const providerDAO = new ProviderDAO();
   const systemConfigDAO = new SystemConfigDAO();
 
+  app.use(async (req, res, next) => {
+    if (!/^\/(devices|deviceShadows|discoverDevices)(\/|$)/.test(req.path)) return next();
+    let userId: string;
+    try {
+      userId = requireUserId(req.query.userId);
+    } catch {
+      return res.status(400).json({ message: 'Missing or invalid userId' });
+    }
+    try {
+      res.locals.visibleModelIds = await loadVisibleModelIds(userId);
+      next();
+    } catch {
+      res.status(503).json({ message: '无法获取当前用户可见的设备模型' });
+    }
+  });
+
+  async function visibleDevices<T extends { deviceId: string }>(devices: T[], modelIds: Set<string>): Promise<T[]> {
+    const runtime = new Map((await dm.getAllDevices()).map((device) => [device.deviceId, device]));
+    return devices.filter((device) => isDeviceVisible(device, modelIds)
+      && isDeviceVisible(runtime.get(device.deviceId) || device, modelIds));
+  }
+
+  async function findDevice(id: string) {
+    return await dm.getDevice(id) || await deviceDAO.getDevice(id);
+  }
+
+  function devicePatch(data: Record<string, any> = {}) {
+    return Object.fromEntries(['deviceName', 'pointX', 'pointY', 'state', 'metadata']
+      .filter((key) => Object.prototype.hasOwnProperty.call(data, key))
+      .map((key) => [key, data[key]]));
+  }
+
   app.get('/deviceShadows', async (_req, res) => {
     const shadows = await shadowDAO.getAllShadows();
-    res.json(shadows);
+    res.json(await visibleDevices(shadows, res.locals.visibleModelIds));
   });
 
   app.get('/devices', async (req, res) => {
-    const id = req.query.id as string | undefined;
+    const id = req.query.id;
+    if (id !== undefined && (typeof id !== 'string' || !id)) return res.status(400).json({ message: 'Invalid device id' });
     if (id) {
       const d = await deviceDAO.getDevice(id);
-      if (!d) return res.status(404).json({ message: 'not found' });
+      if (!isDeviceVisible(d, res.locals.visibleModelIds) || !isDeviceVisible(await findDevice(id), res.locals.visibleModelIds)) return res.status(404).json({ message: 'not found' });
       return res.json(d);
     }
 
     const devices = await deviceDAO.getAllDevices();
-    res.json(devices);
+    res.json(await visibleDevices(devices, res.locals.visibleModelIds));
   });
 
   app.get('/devices/by-model', async (req, res) => {
-    const modelId = req.query.modelId as string;
-    if (!modelId) {
+    const modelId = req.query.modelId;
+    if (typeof modelId !== 'string' || !modelId) {
       return res.status(400).json({ message: 'Missing modelId query parameter' });
     }
     const devices = await deviceDAO.getDevicesByModelId(modelId);
-    res.json(devices);
+    res.json(await visibleDevices(devices, res.locals.visibleModelIds));
   });
 
   app.get('/devices/:id', async (req, res) => {
     const d = await deviceDAO.getDevice(req.params.id);
-    if (!d) return res.status(404).json({ message: 'not found' });
+    if (!isDeviceVisible(d, res.locals.visibleModelIds) || !isDeviceVisible(await findDevice(req.params.id), res.locals.visibleModelIds)) return res.status(404).json({ message: 'not found' });
     res.json(d);
   });
 
   app.post('/devices', async (req, res) => {
     try {
-      await deviceDAO.saveDevice(req.body);
+      const id = req.body?.deviceId;
+      if (typeof id !== 'string' || !id) return res.status(400).json({ message: 'Missing deviceId' });
+      const device = await findDevice(id);
+      if (!device || !isDeviceVisible(device, res.locals.visibleModelIds)) return res.status(404).json({ message: 'not found' });
+      await deviceDAO.saveDevice({ ...device, ...devicePatch(req.body) });
       res.status(201).json({ ok: true });
     } catch (e) {
       res.status(400).json({ ok: false, error: String(e) });
@@ -63,7 +101,9 @@ export function startHttpServer(port: number, dm: DeviceManager): http.Server {
 
   app.put('/devices/:id', async (req, res) => {
     try {
-      await deviceDAO.updateDevice(req.params.id, req.body);
+      const device = await findDevice(req.params.id);
+      if (!device || !isDeviceVisible(device, res.locals.visibleModelIds)) return res.status(404).json({ message: 'not found' });
+      await deviceDAO.updateDevice(req.params.id, devicePatch(req.body));
       res.json({ ok: true });
     } catch (e) {
       res.status(400).json({ ok: false, error: String(e) });
@@ -72,6 +112,7 @@ export function startHttpServer(port: number, dm: DeviceManager): http.Server {
 
   app.delete('/devices/:id', async (req, res) => {
     try {
+      if (!isDeviceVisible(await findDevice(req.params.id), res.locals.visibleModelIds)) return res.status(404).json({ message: 'not found' });
       await deviceDAO.deleteDevice(req.params.id);
       res.json({ ok: true });
     } catch (e) {
@@ -119,7 +160,7 @@ export function startHttpServer(port: number, dm: DeviceManager): http.Server {
 
   app.get('/discoverDevices', async (_req, res) => {
     const list = await dm.getAllDevices();
-    res.json(list);
+    res.json(list.filter((device) => isDeviceVisible(device, res.locals.visibleModelIds)));
   });
 
   app.get('/system/mapper-loader-url', async (_req, res) => {
@@ -147,11 +188,21 @@ export function startHttpServer(port: number, dm: DeviceManager): http.Server {
 
   app.post('/devices/command', async (req, res) => {
     try {
+      const id = req.body?.deviceId;
+      if (typeof id !== 'string' || !id) return res.status(400).json({ message: 'Missing deviceId' });
+      const device = await dm.getDevice(id);
+      if (!device || !isDeviceVisible(device, res.locals.visibleModelIds)) return res.status(404).json({ message: 'not found' });
       await dm.sendDeviceCommand(req.body);
       res.json({ ok: true });
     } catch (e) {
       res.status(400).json({ ok: false, error: String(e) });
     }
+  });
+
+  app.use((error: unknown, _req: express.Request, res: express.Response, _next: express.NextFunction) => {
+    console.error('[HTTP] Request failed', error);
+    const status = (error as { status?: number })?.status;
+    res.status(status && status >= 400 && status < 600 ? status : 500).json({ message: '设备请求处理失败' });
   });
 
   const server = http.createServer(app);
