@@ -5,6 +5,8 @@ import { ShadowDAO } from '../dao/shadow-dao';
 import { ProviderDAO } from '../dao/provider-dao';
 import { SystemConfigDAO } from '../dao/system-config-dao';
 import { DeviceManager } from '../device-manager/device-manager';
+import { CommandTaskDAO } from '../dao/command-task-dao';
+import { CommandError, CommandResults, CommandTask, responsePolicy } from '../device-manager/command-results';
 import { isDeviceVisible, loadVisibleModelIds, requireUserId } from './user-device-access';
 
 /**
@@ -20,6 +22,10 @@ export function startHttpServer(port: number, dm: DeviceManager): http.Server {
   const shadowDAO = new ShadowDAO();
   const providerDAO = new ProviderDAO();
   const systemConfigDAO = new SystemConfigDAO();
+  const taskDAO = new CommandTaskDAO();
+  const commandResults = new CommandResults(taskDAO);
+  const onCommandResult = (event: unknown) => commandResults.accept(event);
+  dm.on('command.result', onCommandResult);
 
   app.use(async (req, res, next) => {
     if (!/^\/(devices|deviceShadows|discoverDevices)(\/|$)/.test(req.path)) return next();
@@ -30,6 +36,7 @@ export function startHttpServer(port: number, dm: DeviceManager): http.Server {
       return res.status(400).json({ message: 'Missing or invalid userId' });
     }
     try {
+      res.locals.userId = userId;
       res.locals.visibleModelIds = await loadVisibleModelIds(userId);
       next();
     } catch {
@@ -186,16 +193,74 @@ export function startHttpServer(port: number, dm: DeviceManager): http.Server {
     }
   });
 
+  function taskResponse(res: express.Response, task: CommandTask) {
+    res.setHeader('Cache-Control', 'no-store');
+    res.setHeader('X-Task-Id', task.taskId);
+    res.setHeader('X-Task-Status', task.status);
+    if (task.status === 'succeeded') return res.status(200).json(task.result);
+    if (task.status === 'failed') {
+      const error = task.error!;
+      return res.status(error.status).json({
+        taskId: task.taskId, status: 'failed', code: error.code, message: error.message,
+      });
+    }
+    const statusUrl = '/devices/command/tasks/' + task.taskId + '?userId=' + encodeURIComponent(task.userId);
+    res.setHeader('Location', statusUrl);
+    res.setHeader('Retry-After', '1');
+    return res.status(202).json({
+      taskId: task.taskId, status: 'pending', statusUrl,
+      deadlineAt: task.deadlineAt, expiresAt: task.expiresAt,
+    });
+  }
+
+  app.get('/devices/command/tasks/:taskId', async (req, res) => {
+    const task = await taskDAO.get(String(req.params.taskId), res.locals.userId);
+    if (!task || !res.locals.visibleModelIds.has(task.modelId)) {
+      return res.status(404).json({ code: 40401, message: 'Task not found or expired' });
+    }
+    const device = await dm.getDevice(task.deviceId);
+    if (!device || device.metaModel?.modelId !== task.modelId || !isDeviceVisible(device, res.locals.visibleModelIds)) {
+      return res.status(404).json({ code: 40401, message: 'Task not found or expired' });
+    }
+    return taskResponse(res, task);
+  });
+
   app.post('/devices/command', async (req, res) => {
+    const abort = new AbortController();
+    const onClose = () => { if (!res.writableEnded) abort.abort(); };
+    res.once('close', onClose);
     try {
       const id = req.body?.deviceId;
-      if (typeof id !== 'string' || !id) return res.status(400).json({ message: 'Missing deviceId' });
+      const action = req.body?.action;
+      const params = req.body?.params ?? {};
+      if (typeof id !== 'string' || !id || typeof action !== 'string' || !action ||
+          !params || typeof params !== 'object' || Array.isArray(params)) {
+        throw new CommandError(400, 40001, 'Invalid deviceId, action or params');
+      }
       const device = await dm.getDevice(id);
-      if (!device || !isDeviceVisible(device, res.locals.visibleModelIds)) return res.status(404).json({ message: 'not found' });
-      await dm.sendDeviceCommand(req.body);
-      res.json({ ok: true });
-    } catch (e) {
-      res.status(400).json({ ok: false, error: String(e) });
+      if (!device || !isDeviceVisible(device, res.locals.visibleModelIds)) {
+        throw new CommandError(404, 40401, 'Device not found');
+      }
+      const policy = responsePolicy(device, action);
+      if (!policy) {
+        await dm.sendDeviceCommand(req.body);
+        return res.json({ ok: true });
+      }
+      if (device.isAccessible === false) throw new CommandError(403, 40301, 'Device is not accessible');
+      if (device.metadata?.isOnline === false && Date.now() - device.metadata.lastUpdated > 15000) {
+        throw new CommandError(503, 50301, 'Device is offline');
+      }
+      const task = await commandResults.execute(
+        res.locals.userId, device.metaModel!.modelId, { deviceId: id, action, params }, policy,
+        command => dm.sendDeviceCommand(command), abort.signal,
+      );
+      if (!res.destroyed) return taskResponse(res, task);
+    } catch (error) {
+      if (res.destroyed) return;
+      if (error instanceof CommandError) return res.status(error.status).json({ code: error.code, message: error.message });
+      res.status(400).json({ ok: false, error: String(error), code: 40001, message: String(error) });
+    } finally {
+      res.removeListener('close', onClose);
     }
   });
 
@@ -206,6 +271,10 @@ export function startHttpServer(port: number, dm: DeviceManager): http.Server {
   });
 
   const server = http.createServer(app);
+  server.once('close', () => {
+    dm.removeListener('command.result', onCommandResult);
+    void commandResults.close();
+  });
   server.listen(port, () => {
     console.log(`[HTTP] Server listening on port ${port}`);
   });

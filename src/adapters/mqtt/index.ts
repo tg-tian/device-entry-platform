@@ -179,12 +179,11 @@ export class MqttAdapter extends IoTAdapter {
    * @param command 待发送的设备命令。
    * @returns 无返回值。
    */
-  sendDeviceCommand(command: DeviceCommand): void {
+  async sendDeviceCommand(command: DeviceCommand): Promise<void> {
     const mapper = this.deviceMappers.get(command.deviceId);
-    if (!mapper) {
-      return;
-    }
-    (mapper as any)[command.action](command.deviceId, command.params);
+    if (!mapper) throw new Error('Device Mapper unavailable');
+    if (typeof (mapper as any)[command.action] !== 'function') throw new Error('Device action is not mapped');
+    await (mapper as any)[command.action](command.deviceId, command.params);
   }
 
   async refreshMapperLibrary(): Promise<void> {

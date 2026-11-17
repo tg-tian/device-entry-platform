@@ -101,6 +101,11 @@ export class DeviceManager extends EventEmitter {
    * @returns 事件广播完成后的 Promise。
    */
   async reportEvent(deviceId: string, payload: any, deviceModel?: string): Promise<void> {
+    const requestId = payload?.actionResult?.requestId;
+    if (typeof requestId === 'string' && requestId.startsWith('command:')) {
+      this.emit('command.result', { deviceId, payload, deviceModel });
+      return;
+    }
     this.emit('device.event', { deviceId, payload, deviceModel });
   }
 
@@ -116,7 +121,7 @@ export class DeviceManager extends EventEmitter {
     if (!device) return;
     const adapter = this.adapterFactory.getAdapter(device.provider);
     if (adapter) {
-      adapter.sendDeviceCommand(command);
+      await adapter.sendDeviceCommand(command);
     }
   }
 
