@@ -1,4 +1,5 @@
 import express from 'express';
+import { timingSafeEqual } from 'node:crypto';
 import http from 'http';
 import { DeviceDAO } from '../dao/device-dao';
 import { ShadowDAO } from '../dao/shadow-dao';
@@ -7,7 +8,7 @@ import { SystemConfigDAO } from '../dao/system-config-dao';
 import { DeviceManager } from '../device-manager/device-manager';
 import { CommandTaskDAO } from '../dao/command-task-dao';
 import { CommandError, CommandResults, CommandTask, responsePolicy } from '../device-manager/command-results';
-import { isDeviceVisible, loadVisibleModelIds, requireUserId } from './user-device-access';
+import { discoveredDeviceForUser, isDeviceVisible, loadVisibleModelIds, requireUserId } from './user-device-access';
 
 /**
  * 启动对外提供设备、影子和供应商接口的 HTTP 服务。
@@ -26,6 +27,17 @@ export function startHttpServer(port: number, dm: DeviceManager): http.Server {
   const commandResults = new CommandResults(taskDAO);
   const onCommandResult = (event: unknown) => commandResults.accept(event);
   dm.on('command.result', onCommandResult);
+
+  app.get('/internal/permission-devices', async (req, res) => {
+    const expected = Buffer.from(process.env.PERMISSIONS_SERVICE_KEY || '');
+    const supplied = Buffer.from(req.get('X-Device-Service') || '');
+    if (!expected.length || expected.length !== supplied.length || !timingSafeEqual(expected, supplied))
+      return res.sendStatus(403);
+    const devices = await deviceDAO.getAllDevices();
+    res.set('Cache-Control', 'no-store').json(devices.map(d => ({
+      id: d.deviceId, name: d.deviceName || d.deviceId, modelId: d.metaModel?.modelId || ''
+    })));
+  });
 
   app.use(async (req, res, next) => {
     if (!/^\/(devices|deviceShadows|discoverDevices)(\/|$)/.test(req.path)) return next();
@@ -167,7 +179,7 @@ export function startHttpServer(port: number, dm: DeviceManager): http.Server {
 
   app.get('/discoverDevices', async (_req, res) => {
     const list = await dm.getAllDevices();
-    res.json(list.filter((device) => isDeviceVisible(device, res.locals.visibleModelIds)));
+    res.json(list.map((device) => discoveredDeviceForUser(device, res.locals.visibleModelIds)));
   });
 
   app.get('/system/mapper-loader-url', async (_req, res) => {
