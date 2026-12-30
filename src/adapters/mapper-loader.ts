@@ -40,10 +40,19 @@ export class MapperLoader {
       return { mapper: null, reason: 'missing_library_url', message: '设备库地址未配置' };
     }
 
-    const mapperUrl = `${url}/device/mapper?provider=${provider}&deviceId=${deviceModel}`;
+    const baseUrl = url.replace(/\/$/, '');
+    // 服务密钥仅发往部署时指定的后端，不跟随用户设置的设备库地址或重定向。
+    const serviceKey = process.env.PERMISSIONS_SERVICE_KEY;
+    const internal = serviceKey && process.env.PERMISSIONS_SCOPE_URL === baseUrl + '/internal/device-scope';
+    const catalog = internal ? baseUrl + '/internal' : baseUrl;
+    const options = {
+      responseType: 'json' as const, timeout: 5000, maxRedirects: 0,
+      ...(internal ? { headers: { 'X-Device-Service': serviceKey }, proxy: false as const } : {})
+    };
+    const mapperUrl = `${catalog}/device/mapper?provider=${encodeURIComponent(provider)}&deviceId=${encodeURIComponent(deviceModel)}`;
 
     try {
-      const mapperResponse = await axios.get(mapperUrl, { responseType: 'json' });
+      const mapperResponse = await axios.get(mapperUrl, options);
       const { content, modelId } = mapperResponse.data || {};
 
       if (!content || !modelId) {
@@ -51,12 +60,12 @@ export class MapperLoader {
         return { mapper: null, reason: 'missing_mapper', message: '未找到可用的设备 Mapper' };
       }
 
-      const modelUrl = `${url}/meta/device-models/${modelId}`;
+      const modelUrl = `${catalog}/meta/device-models/${encodeURIComponent(modelId)}`;
       let modelResponse;
       try {
-        modelResponse = await axios.get(modelUrl, { responseType: 'json' });
+        modelResponse = await axios.get(modelUrl, options);
       } catch (error) {
-        console.error('[MapperLoader] Failed to load device model:', error);
+        console.error('[MapperLoader] Failed to load device model:', axios.isAxiosError(error) ? error.message : String(error));
         return { mapper: null, reason: 'missing_model', message: 'Mapper 已存在，但对应设备元模型不存在' };
       }
       const tsCode = content;
@@ -101,7 +110,7 @@ export class MapperLoader {
       if (status === 404) {
         return { mapper: null, reason: 'missing_mapper', message: '未找到可用的设备 Mapper' };
       }
-      console.error('[MapperLoader] Failed to load mapper or model:', error);
+      console.error('[MapperLoader] Failed to load mapper or model:', error?.message || 'unknown error');
       return { mapper: null, reason: 'mapper_error', message: '加载 Mapper 时发生错误' };
     }
   }

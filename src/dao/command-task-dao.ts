@@ -3,7 +3,8 @@ import type { CommandTask, CommandTaskStore } from '../device-manager/command-re
 
 const schema = new Schema<CommandTask>({
   taskId: { type: String, required: true, unique: true },
-  userId: { type: String, required: true },
+  tenantId: { type: String, required: true },
+  sceneId: { type: String, required: true },
   modelId: { type: String, required: true },
   deviceId: { type: String, required: true },
   action: { type: String, required: true },
@@ -22,18 +23,18 @@ export class CommandTaskDAO implements CommandTaskStore {
   }
   async finish(task: CommandTask): Promise<CommandTask> {
     const stored = await CommandTaskModel.findOneAndUpdate(
-      { taskId: task.taskId, userId: task.userId, status: 'pending' },
+      { taskId: task.taskId, tenantId: task.tenantId, status: 'pending' },
       { $set: { status: task.status, result: task.result, error: task.error } },
       { new: true },
     ).lean().maxTimeMS(3000);
     const current = stored ?? await CommandTaskModel.findOne({
-      taskId: task.taskId, userId: task.userId,
+      taskId: task.taskId, tenantId: task.tenantId,
     }).lean().maxTimeMS(3000);
     if (!current) throw new Error('Command task missing');
     return current as CommandTask;
   }
-  async get(taskId: string, userId: string): Promise<CommandTask | null> {
-    const filter = { taskId, userId, expiresAt: { $gt: new Date() } };
+  async get(taskId: string, tenantId: string): Promise<CommandTask | null> {
+    const filter = { taskId, tenantId, expiresAt: { $gt: new Date() } };
     // Also expires orphaned work after a process restart. Polling never replays the command.
     await CommandTaskModel.updateOne(
       { ...filter, status: 'pending', deadlineAt: { $lte: new Date() } },

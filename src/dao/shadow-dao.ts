@@ -1,5 +1,5 @@
 import { DeviceShadowModel } from './schemas/device-shadow-schema';
-import type { DeviceShadow } from '@tgapk/lowcode-common/device';
+import type { DeviceShadow } from '../device-manager/shadow/shadow-manager';
 
 /**
  * 提供设备影子数据的持久化读写能力。
@@ -17,6 +17,8 @@ export class ShadowDAO {
         deviceId: shadow.deviceId,
         provider: shadow.provider,
         category: shadow.category,
+        deviceName: shadow.deviceName,
+        deviceModel: shadow.deviceModel,
         metaModel: shadow.metaModel,
         isAccessible: shadow.isAccessible,
         state: shadow.state,
@@ -39,6 +41,8 @@ export class ShadowDAO {
       deviceId: doc.deviceId,
       provider: (doc as any).provider || 'unknown',
       category: (doc as any).category || 'unknown',
+      deviceName: doc.deviceName,
+      deviceModel: doc.deviceModel,
       metaModel: (doc as any).metaModel,
       isAccessible: (doc as any).isAccessible ?? false,
       state: doc.state,
@@ -56,6 +60,8 @@ export class ShadowDAO {
       deviceId: doc.deviceId,
       provider: doc.provider || 'unknown',
       category: doc.category || 'unknown',
+      deviceName: doc.deviceName,
+      deviceModel: doc.deviceModel,
       metaModel: doc.metaModel,
       isAccessible: doc.isAccessible ?? false,
       state: doc.state || { reported: {}, desired: {} },

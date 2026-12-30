@@ -5,13 +5,24 @@ import { DeviceModel } from './schemas/device-schema';
  * 提供设备实体的持久化读写能力。
  */
 export class DeviceDAO {
+  private readonly scope: { tenantId: string; sceneId: string };
+
+  constructor(tenantId: string, sceneId: string) {
+    if (!tenantId || !sceneId) throw new Error('设备绑定缺少租户或生效场景');
+    this.scope = { tenantId, sceneId };
+  }
+
+  async deviceIds(): Promise<Set<string>> {
+    return new Set(await DeviceModel.distinct('deviceId', this.scope));
+  }
+
   /**
    * 查询单个设备。
    * @param deviceId 设备标识。
    * @returns 匹配的设备数据，未找到时返回 undefined。
    */
   async getDevice(deviceId: string): Promise<Device | undefined> {
-    const device = await DeviceModel.findOne({ deviceId }).lean();
+    const device = await DeviceModel.findOne({ ...this.scope, deviceId }).lean();
     return device ? (device as unknown as Device) : undefined;
   }
 
@@ -20,10 +31,11 @@ export class DeviceDAO {
    * @param device 待保存的设备对象。
    * @returns 保存完成后的 Promise。
    */
-  async saveDevice(device: Device): Promise<void> {
+  async saveDevice(device: Device & { pointX?: number | null; pointY?: number | null }): Promise<void> {
+    const { deviceId, provider, category, deviceName, isAccessible, metaModel, pointX, pointY, state, metadata } = device;
     await DeviceModel.findOneAndUpdate(
-      { deviceId: device.deviceId },
-      device,
+      { ...this.scope, deviceId },
+      { $set: { provider, category, deviceName, isAccessible, metaModel, pointX, pointY, state, metadata } },
       { upsert: true, new: true }
     );
   }
@@ -36,7 +48,7 @@ export class DeviceDAO {
    */
   async updateDevice(deviceId: string, patch: Partial<Device>): Promise<void> {
     await DeviceModel.findOneAndUpdate(
-      { deviceId },
+      { ...this.scope, deviceId },
       { $set: patch },
       { new: true }
     );
@@ -48,7 +60,7 @@ export class DeviceDAO {
    * @returns 删除完成后的 Promise。
    */
   async deleteDevice(deviceId: string): Promise<void> {
-    await DeviceModel.deleteOne({ deviceId });
+    await DeviceModel.deleteOne({ ...this.scope, deviceId });
   }
 
   /**
@@ -56,7 +68,7 @@ export class DeviceDAO {
    * @returns 设备列表。
    */
   async getAllDevices(): Promise<Device[]> {
-    const devices = await DeviceModel.find().lean();
+    const devices = await DeviceModel.find(this.scope).lean();
     return devices as unknown as Device[];
   }
 
@@ -66,7 +78,7 @@ export class DeviceDAO {
    * @returns 设备列表。
    */
   async getDevicesByModelId(modelId: string): Promise<Device[]> {
-    const devices = await DeviceModel.find({ 'metaModel.modelId': modelId }).lean();
+    const devices = await DeviceModel.find({ ...this.scope, 'metaModel.modelId': modelId }).lean();
     return devices as unknown as Device[];
   }
 }

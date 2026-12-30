@@ -1,4 +1,7 @@
-import type { DeviceShadow } from '@tgapk/lowcode-common/device';
+import type { DeviceShadow as BaseShadow } from '@tgapk/lowcode-common/device';
+
+// Physical model reported during discovery, distinct from the instance ID and the platform model.
+export type DeviceShadow = BaseShadow & { deviceModel?: string };
 
 /**
  * 定义设备影子的统一读写接口。

@@ -8,7 +8,8 @@ export class CommandError extends Error {
 export type ResponsePolicy = { mode: 'sync' | 'task'; timeoutMs: number; waitMs: number };
 export type CommandTask = {
   taskId: string;
-  userId: string;
+  tenantId: string;
+  sceneId: string;
   modelId: string;
   deviceId: string;
   action: string;
@@ -22,7 +23,7 @@ export type CommandTask = {
 export interface CommandTaskStore {
   create(task: CommandTask): Promise<void>;
   finish(task: CommandTask): Promise<CommandTask>;
-  get(taskId: string, userId: string): Promise<CommandTask | null>;
+  get(taskId: string, tenantId: string): Promise<CommandTask | null>;
 }
 
 const timeoutFailure: CommandFailure = { status: 504, code: 50401, message: 'Device command timed out' };
@@ -64,15 +65,15 @@ export class CommandResults {
 
   constructor(private store: CommandTaskStore) {}
 
-  async execute(userId: string, modelId: string, command: DeviceCommand, policy: ResponsePolicy,
+  async execute(tenantId: string, sceneId: string, modelId: string, command: DeviceCommand, policy: ResponsePolicy,
     send: (command: DeviceCommand) => Promise<void>, signal?: AbortSignal): Promise<CommandTask> {
     if (this.pending.size >= 64 ||
-        [...this.pending.values()].filter(p => p.task.userId === userId).length >= 8) {
+        [...this.pending.values()].filter(p => p.task.tenantId === tenantId).length >= 8) {
       throw new CommandError(429, 42901, 'Too many pending device commands');
     }
     const now = Date.now();
     const task: CommandTask = {
-      taskId: "command:" + randomUUID(), userId, modelId, deviceId: command.deviceId, action: command.action,
+      taskId: "command:" + randomUUID(), tenantId, sceneId, modelId, deviceId: command.deviceId, action: command.action,
       status: 'pending', createdAt: new Date(now), deadlineAt: new Date(now + policy.timeoutMs),
       expiresAt: new Date(now + 10 * 60000),
     };

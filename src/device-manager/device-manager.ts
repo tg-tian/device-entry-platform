@@ -2,7 +2,7 @@ import { EventEmitter } from 'events';
 import { AdapterFactory } from '../adapters/adapter-factory';
 import { ShadowManager } from './shadow/shadow-manager';
 import { InMemoryShadowManager } from './shadow/in-memory-shadow';
-import type { DeviceShadow } from '@tgapk/lowcode-common/device';
+import type { DeviceShadow } from './shadow/shadow-manager';
 import { UnifiedEvent } from '../model/unified-event';
 import type { DeviceCommand } from '@tgapk/lowcode-common/device-command';
 import { ShadowDAO } from '../dao/shadow-dao';
@@ -56,6 +56,7 @@ export class DeviceManager extends EventEmitter {
       provider: device.provider,
       category: device.category,
       deviceName: device.deviceName,
+      deviceModel: typeof device.deviceModel === 'string' ? device.deviceModel : undefined,
       metaModel: device.metaModel,
       isAccessible: device.isAccessible ?? false,
       state: { reported: {}, desired: {} },

@@ -2,13 +2,13 @@ import express from 'express';
 import { timingSafeEqual } from 'node:crypto';
 import http from 'http';
 import { DeviceDAO } from '../dao/device-dao';
-import { ShadowDAO } from '../dao/shadow-dao';
+import type { DeviceShadow } from '../device-manager/shadow/shadow-manager';
 import { ProviderDAO } from '../dao/provider-dao';
 import { SystemConfigDAO } from '../dao/system-config-dao';
 import { DeviceManager } from '../device-manager/device-manager';
 import { CommandTaskDAO } from '../dao/command-task-dao';
 import { CommandError, CommandResults, CommandTask, responsePolicy } from '../device-manager/command-results';
-import { discoveredDeviceForUser, isDeviceVisible, loadVisibleModelIds, requireUserId } from './user-device-access';
+import { discoveredDeviceForTenant, isDeviceVisible, loadVisibleModelIds, NoActiveScene, requireTenantId } from './tenant-device-access';
 
 /**
  * 启动对外提供设备、影子和供应商接口的 HTTP 服务。
@@ -19,8 +19,9 @@ import { discoveredDeviceForUser, isDeviceVisible, loadVisibleModelIds, requireU
 export function startHttpServer(port: number, dm: DeviceManager): http.Server {
   const app = express();
   app.use(express.json());
-  const deviceDAO = new DeviceDAO();
-  const shadowDAO = new ShadowDAO();
+  function bindings(res: express.Response): DeviceDAO {
+    return res.locals.deviceDAO;
+  }
   const providerDAO = new ProviderDAO();
   const systemConfigDAO = new SystemConfigDAO();
   const taskDAO = new CommandTaskDAO();
@@ -33,7 +34,7 @@ export function startHttpServer(port: number, dm: DeviceManager): http.Server {
     const supplied = Buffer.from(req.get('X-Device-Service') || '');
     if (!expected.length || expected.length !== supplied.length || !timingSafeEqual(expected, supplied))
       return res.sendStatus(403);
-    const devices = await deviceDAO.getAllDevices();
+    const devices = await dm.getAllDevices();
     res.set('Cache-Control', 'no-store').json(devices.map(d => ({
       id: d.deviceId, name: d.deviceName || d.deviceId, modelId: d.metaModel?.modelId || ''
     })));
@@ -41,29 +42,52 @@ export function startHttpServer(port: number, dm: DeviceManager): http.Server {
 
   app.use(async (req, res, next) => {
     if (!/^\/(devices|deviceShadows|discoverDevices)(\/|$)/.test(req.path)) return next();
-    let userId: string;
+    let tenantId: string;
     try {
-      userId = requireUserId(req.query.userId);
+      tenantId = requireTenantId(req.query.tenantId);
     } catch {
-      return res.status(400).json({ message: 'Missing or invalid userId' });
+      return res.status(400).json({ message: 'Missing or invalid tenantId' });
     }
     try {
-      res.locals.userId = userId;
-      res.locals.visibleModelIds = await loadVisibleModelIds(userId);
+      res.locals.tenantId = tenantId;
+      const scope = await loadVisibleModelIds(tenantId);
+      res.locals.visibleModelIds = scope;
+      res.locals.deviceDAO = new DeviceDAO(tenantId, scope.sceneId);
+      res.set('Cache-Control', 'no-store');
       next();
-    } catch {
-      res.status(503).json({ message: '无法获取当前用户可见的设备模型' });
+    } catch (error) {
+      if (error instanceof NoActiveScene) return res.status(409).json({ message: error.message });
+      res.status(503).json({ message: '无法获取当前租户可见的设备模型' });
     }
   });
 
-  async function visibleDevices<T extends { deviceId: string }>(devices: T[], modelIds: Set<string>): Promise<T[]> {
-    const runtime = new Map((await dm.getAllDevices()).map((device) => [device.deviceId, device]));
-    return devices.filter((device) => isDeviceVisible(device, modelIds)
-      && isDeviceVisible(runtime.get(device.deviceId) || device, modelIds));
+  /** 展示最新运行状态，同时保留已接入设备的名称和场景点位。 */
+  function withShadow<T extends { deviceId: string; state: DeviceShadow['state'] }>(device: T, shadow?: DeviceShadow): T {
+    if (!shadow) return device;
+    const { state, metadata, metaModel, isAccessible, deviceModel } = shadow;
+    const location = device.state?.reported?.location;
+    const reported = location === undefined ? state.reported : { ...state.reported, location };
+    return { ...device, state: { ...state, reported }, metadata, metaModel, isAccessible, deviceModel };
   }
 
-  async function findDevice(id: string) {
-    return await dm.getDevice(id) || await deviceDAO.getDevice(id);
+  async function visibleDevices<T extends { deviceId: string; state: DeviceShadow['state'] }>(devices: T[], modelIds: Set<string>): Promise<T[]> {
+    const runtime = new Map((await dm.getAllDevices()).map((device) => [device.deviceId, device]));
+    return devices.filter((device) => isDeviceVisible(device, modelIds)
+      && isDeviceVisible(runtime.get(device.deviceId) || device, modelIds))
+      .map(device => withShadow(device, runtime.get(device.deviceId)));
+  }
+
+  async function visibleDevice(id: string, res: express.Response) {
+    const modelIds = res.locals.visibleModelIds;
+    const saved = await bindings(res).getDevice(id);
+    const live = await dm.getDevice(id);
+    if (saved && isDeviceVisible(saved, modelIds) && isDeviceVisible(live || saved, modelIds)) {
+      return withShadow(saved, live);
+    }
+  }
+
+  async function findDevice(id: string, res: express.Response) {
+    return await dm.getDevice(id) || await bindings(res).getDevice(id);
   }
 
   function devicePatch(data: Record<string, any> = {}) {
@@ -73,20 +97,21 @@ export function startHttpServer(port: number, dm: DeviceManager): http.Server {
   }
 
   app.get('/deviceShadows', async (_req, res) => {
-    const shadows = await shadowDAO.getAllShadows();
-    res.json(await visibleDevices(shadows, res.locals.visibleModelIds));
+    const shadows = await dm.getAllDevices();
+    const ids = await bindings(res).deviceIds();
+    res.json(shadows.filter(device => ids.has(device.deviceId) && isDeviceVisible(device, res.locals.visibleModelIds)));
   });
 
   app.get('/devices', async (req, res) => {
     const id = req.query.id;
     if (id !== undefined && (typeof id !== 'string' || !id)) return res.status(400).json({ message: 'Invalid device id' });
     if (id) {
-      const d = await deviceDAO.getDevice(id);
-      if (!isDeviceVisible(d, res.locals.visibleModelIds) || !isDeviceVisible(await findDevice(id), res.locals.visibleModelIds)) return res.status(404).json({ message: 'not found' });
+      const d = await visibleDevice(id, res);
+      if (!d) return res.status(404).json({ message: 'not found' });
       return res.json(d);
     }
 
-    const devices = await deviceDAO.getAllDevices();
+    const devices = await bindings(res).getAllDevices();
     res.json(await visibleDevices(devices, res.locals.visibleModelIds));
   });
 
@@ -95,13 +120,13 @@ export function startHttpServer(port: number, dm: DeviceManager): http.Server {
     if (typeof modelId !== 'string' || !modelId) {
       return res.status(400).json({ message: 'Missing modelId query parameter' });
     }
-    const devices = await deviceDAO.getDevicesByModelId(modelId);
+    const devices = await bindings(res).getDevicesByModelId(modelId);
     res.json(await visibleDevices(devices, res.locals.visibleModelIds));
   });
 
   app.get('/devices/:id', async (req, res) => {
-    const d = await deviceDAO.getDevice(req.params.id);
-    if (!isDeviceVisible(d, res.locals.visibleModelIds) || !isDeviceVisible(await findDevice(req.params.id), res.locals.visibleModelIds)) return res.status(404).json({ message: 'not found' });
+    const d = await visibleDevice(req.params.id, res);
+    if (!d) return res.status(404).json({ message: 'not found' });
     res.json(d);
   });
 
@@ -109,9 +134,10 @@ export function startHttpServer(port: number, dm: DeviceManager): http.Server {
     try {
       const id = req.body?.deviceId;
       if (typeof id !== 'string' || !id) return res.status(400).json({ message: 'Missing deviceId' });
-      const device = await findDevice(id);
-      if (!device || !isDeviceVisible(device, res.locals.visibleModelIds)) return res.status(404).json({ message: 'not found' });
-      await deviceDAO.saveDevice({ ...device, ...devicePatch(req.body) });
+      const device = await findDevice(id, res);
+      if (!device || device.isAccessible === false || !isDeviceVisible(device, res.locals.visibleModelIds)) return res.status(403).json({ message: '当前设备缺少可用的设备模型或 Mapper，无法接入' });
+      await bindings(res).saveDevice({ ...device, ...devicePatch(req.body) });
+      dm.emit('scene.binding', res.locals.tenantId, res.locals.visibleModelIds.sceneId, id, true);
       res.status(201).json({ ok: true });
     } catch (e) {
       res.status(400).json({ ok: false, error: String(e) });
@@ -120,9 +146,8 @@ export function startHttpServer(port: number, dm: DeviceManager): http.Server {
 
   app.put('/devices/:id', async (req, res) => {
     try {
-      const device = await findDevice(req.params.id);
-      if (!device || !isDeviceVisible(device, res.locals.visibleModelIds)) return res.status(404).json({ message: 'not found' });
-      await deviceDAO.updateDevice(req.params.id, devicePatch(req.body));
+      if (!await visibleDevice(req.params.id, res)) return res.status(404).json({ message: 'not found' });
+      await bindings(res).updateDevice(req.params.id, devicePatch(req.body));
       res.json({ ok: true });
     } catch (e) {
       res.status(400).json({ ok: false, error: String(e) });
@@ -131,8 +156,9 @@ export function startHttpServer(port: number, dm: DeviceManager): http.Server {
 
   app.delete('/devices/:id', async (req, res) => {
     try {
-      if (!isDeviceVisible(await findDevice(req.params.id), res.locals.visibleModelIds)) return res.status(404).json({ message: 'not found' });
-      await deviceDAO.deleteDevice(req.params.id);
+      if (!await visibleDevice(req.params.id, res)) return res.status(404).json({ message: 'not found' });
+      await bindings(res).deleteDevice(req.params.id);
+      dm.emit('scene.binding', res.locals.tenantId, res.locals.visibleModelIds.sceneId, req.params.id, false);
       res.json({ ok: true });
     } catch (e) {
       res.status(400).json({ ok: false, error: String(e) });
@@ -179,7 +205,7 @@ export function startHttpServer(port: number, dm: DeviceManager): http.Server {
 
   app.get('/discoverDevices', async (_req, res) => {
     const list = await dm.getAllDevices();
-    res.json(list.map((device) => discoveredDeviceForUser(device, res.locals.visibleModelIds)));
+    res.json(list.map((device) => discoveredDeviceForTenant(device, res.locals.visibleModelIds)));
   });
 
   app.get('/system/mapper-loader-url', async (_req, res) => {
@@ -216,7 +242,7 @@ export function startHttpServer(port: number, dm: DeviceManager): http.Server {
         taskId: task.taskId, status: 'failed', code: error.code, message: error.message,
       });
     }
-    const statusUrl = '/devices/command/tasks/' + task.taskId + '?userId=' + encodeURIComponent(task.userId);
+    const statusUrl = '/devices/command/tasks/' + task.taskId + '?tenantId=' + encodeURIComponent(task.tenantId);
     res.setHeader('Location', statusUrl);
     res.setHeader('Retry-After', '1');
     return res.status(202).json({
@@ -226,11 +252,11 @@ export function startHttpServer(port: number, dm: DeviceManager): http.Server {
   }
 
   app.get('/devices/command/tasks/:taskId', async (req, res) => {
-    const task = await taskDAO.get(String(req.params.taskId), res.locals.userId);
-    if (!task || !res.locals.visibleModelIds.has(task.modelId)) {
+    const task = await taskDAO.get(String(req.params.taskId), res.locals.tenantId);
+    if (!task || task.sceneId !== res.locals.visibleModelIds.sceneId || !res.locals.visibleModelIds.has(task.modelId)) {
       return res.status(404).json({ code: 40401, message: 'Task not found or expired' });
     }
-    const device = await dm.getDevice(task.deviceId);
+    const device = await visibleDevice(task.deviceId, res);
     if (!device || device.metaModel?.modelId !== task.modelId || !isDeviceVisible(device, res.locals.visibleModelIds)) {
       return res.status(404).json({ code: 40401, message: 'Task not found or expired' });
     }
@@ -250,7 +276,7 @@ export function startHttpServer(port: number, dm: DeviceManager): http.Server {
         throw new CommandError(400, 40001, 'Invalid deviceId, action or params');
       }
       const device = await dm.getDevice(id);
-      if (!device || !isDeviceVisible(device, res.locals.visibleModelIds)) {
+      if (!device || !await visibleDevice(id, res)) {
         throw new CommandError(404, 40401, 'Device not found');
       }
       const policy = responsePolicy(device, action);
@@ -263,7 +289,7 @@ export function startHttpServer(port: number, dm: DeviceManager): http.Server {
         throw new CommandError(503, 50301, 'Device is offline');
       }
       const task = await commandResults.execute(
-        res.locals.userId, device.metaModel!.modelId, { deviceId: id, action, params }, policy,
+        res.locals.tenantId, res.locals.visibleModelIds.sceneId, device.metaModel!.modelId, { deviceId: id, action, params }, policy,
         command => dm.sendDeviceCommand(command), abort.signal,
       );
       if (!res.destroyed) return taskResponse(res, task);

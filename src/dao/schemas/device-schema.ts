@@ -2,6 +2,8 @@ import mongoose, { Schema, Document } from 'mongoose';
 import type { BaseDeviceModel } from '@tgapk/lowcode-common/device-model';
 
 interface IDevice extends Document {
+  tenantId: string;
+  sceneId: string;
   deviceId: string;
   provider: string;
   category: string;
@@ -25,7 +27,9 @@ interface IDevice extends Document {
  * 定义设备实体在 MongoDB 中的存储结构。
  */
 const DeviceSchema = new Schema<IDevice>({
-  deviceId: { type: String, required: true, unique: true },
+  tenantId: { type: String, required: true },
+  sceneId: { type: String, required: true },
+  deviceId: { type: String, required: true },
   provider: { type: String, required: true },
   category: { type: String, required: true },
   deviceName: { type: String },
@@ -44,4 +48,6 @@ const DeviceSchema = new Schema<IDevice>({
   }
 }, { timestamps: true });
 
-export const DeviceModel = mongoose.model<IDevice>('Device', DeviceSchema);
+// 旧 devices 集合保留给迁移脚本。物理影子仍由设备编号唯一标识。
+DeviceSchema.index({ tenantId: 1, sceneId: 1, deviceId: 1 }, { unique: true });
+export const DeviceModel = mongoose.model<IDevice>('SceneDevice', DeviceSchema, 'scene_devices');

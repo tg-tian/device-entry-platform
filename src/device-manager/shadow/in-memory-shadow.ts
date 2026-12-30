@@ -1,4 +1,4 @@
-import type { DeviceShadow } from '@tgapk/lowcode-common/device';
+import type { DeviceShadow } from './shadow-manager';
 import { ShadowManager } from './shadow-manager';
 import { ShadowDAO } from '../../dao/shadow-dao';
 
@@ -15,10 +15,13 @@ export class InMemoryShadowManager implements ShadowManager {
   constructor() {
     this.shadowDAO.getAllShadows().then((persisted) => {
       for (const p of persisted) {
+        if (this.shadows.has(p.deviceId)) continue; // Live discovery may have arrived during the DB read.
         this.shadows.set(p.deviceId, {
           deviceId: p.deviceId,
           provider: p.provider,
           category: p.category,
+          deviceName: p.deviceName,
+          deviceModel: p.deviceModel,
           metaModel: p.metaModel,
           isAccessible: p.isAccessible ?? false,
           state: p.state || { reported: {}, desired: {} },
@@ -95,6 +98,7 @@ export class InMemoryShadowManager implements ShadowManager {
       existing.provider = info.provider;
       existing.category = info.category;
       existing.deviceName = info.deviceName;
+      existing.deviceModel = info.deviceModel;
       existing.metaModel = info.metaModel;
       existing.isAccessible = info.isAccessible;
       existing.metadata.isOnline = true;

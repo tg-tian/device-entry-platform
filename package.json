@@ -7,7 +7,8 @@
     "start": "ts-node src/main.ts",
     "dev": "nodemon src/main.ts",
     "build": "tsc",
-    "test": "echo \"Error: no test specified\" && exit 1"
+    "migrate:devices": "ts-node src/dao/migrate-devices.ts",
+    "test": "node --test -r ts-node/register tests/*.test.ts"
   },
   "keywords": [],
   "author": "",

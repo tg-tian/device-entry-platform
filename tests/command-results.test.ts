@@ -7,9 +7,9 @@ class MemoryStore implements CommandTaskStore {
   rows = new Map<string, CommandTask>();
   async create(task: CommandTask) { this.rows.set(task.taskId, structuredClone(task)); }
   async finish(task: CommandTask) { this.rows.set(task.taskId, structuredClone(task)); return task; }
-  async get(id: string, user: string) {
+  async get(id: string, tenant: string) {
     const task = this.rows.get(id);
-    return task?.userId === user ? task : null;
+    return task?.tenantId === tenant ? task : null;
   }
 }
 const sync = { mode: 'sync' as const, timeoutMs: 500, waitMs: 500 };
@@ -32,7 +32,7 @@ test('model policies use arbitrary operation names and preserve legacy acknowled
 
 test('immediate replies are registered before dispatch and use server-generated correlation', async () => {
   const store = new MemoryStore(), results = new CommandResults(store);
-  const result = await results.execute('alice', 'generic-sensor', command, sync, async sent => {
+  const result = await results.execute('10000', '28', 'generic-sensor', command, sync, async sent => {
     assert.notEqual(sent.params!.requestId, command.params.requestId);
     emit(results, sent, '{"value":7}');
   });
@@ -43,7 +43,7 @@ test('immediate replies are registered before dispatch and use server-generated 
 
 test('concurrent requests accept out-of-order duplicate fragments without cross-delivery', async () => {
   const results = new CommandResults(new MemoryStore());
-  await Promise.all([1, 2].map(value => results.execute('alice','generic-sensor',command,sync, async sent => {
+  await Promise.all([1, 2].map(value => results.execute('10000', '28','generic-sensor',command,sync, async sent => {
     results.accept({deviceId:'other',deviceModel:'generic-sensor',payload:{actionResult:{
       requestId:sent.params!.requestId,action:sent.action,ok:true,parts:1,part:0,json:'"wrong"',
     }}});
@@ -57,36 +57,36 @@ test('concurrent requests accept out-of-order duplicate fragments without cross-
 test('task returns pending and persists the eventual complete result for its owner', async () => {
   const store = new MemoryStore(), results = new CommandResults(store);
   let sent: any;
-  const task = await results.execute('alice','generic-sensor',command,
+  const task = await results.execute('10000', '28','generic-sensor',command,
     {mode:'task',timeoutMs:500,waitMs:0},async c => { sent=c; });
   assert.equal(task.status,'pending');
-  assert.equal(await store.get(task.taskId,'bob'),null);
+  assert.equal(await store.get(task.taskId,'20000'),null);
   emit(results,sent,'{"rows":[1,2]}');
   await delay(2);
-  assert.deepEqual((await store.get(task.taskId,'alice'))?.result,{rows:[1,2]});
+  assert.deepEqual((await store.get(task.taskId,'10000'))?.result,{rows:[1,2]});
 });
 
 test('timeout ends incomplete responses; late replies cannot overwrite failure', async () => {
   const store = new MemoryStore(), results = new CommandResults(store);
   let sent: any;
-  const task = await results.execute('alice','generic-sensor',command,
+  const task = await results.execute('10000', '28','generic-sensor',command,
     {mode:'task',timeoutMs:20,waitMs:0},async c => {sent=c; emit(results,c,'{',0,2);});
   await delay(35);
-  assert.equal((await store.get(task.taskId,'alice'))?.error?.status,504);
+  assert.equal((await store.get(task.taskId,'10000'))?.error?.status,504);
   emit(results,sent,'}',1,2);
-  assert.equal((await store.get(task.taskId,'alice'))?.status,'failed');
+  assert.equal((await store.get(task.taskId,'10000'))?.status,'failed');
 });
 
 test('invalid fragments and device failures return errors without parsing business data', async () => {
   for (const extra of [{parts:0},{parts:2049},{part:-1},{json:'invalid'},{ok:false,code:40002,message:'window too large'}]) {
     const results = new CommandResults(new MemoryStore());
-    const task = await results.execute('alice','generic-sensor',command,sync,
+    const task = await results.execute('10000', '28','generic-sensor',command,sync,
       async sent=>emit(results,sent,'{}',0,1,extra));
     assert.equal(task.status,'failed');
     assert.equal(task.error?.status,'ok' in extra ? 400 : 502);
   }
   const results = new CommandResults(new MemoryStore());
-  const task = await results.execute('alice','generic-sensor',command,sync,async sent=>{
+  const task = await results.execute('10000', '28','generic-sensor',command,sync,async sent=>{
     emit(results,sent,'a',0,2);emit(results,sent,'b',0,2);
   });
   assert.equal(task.error?.status,502);
@@ -94,22 +94,22 @@ test('invalid fragments and device failures return errors without parsing busine
 
 test('disconnect cleans up synchronous waiting; task work continues after HTTP 202', async () => {
   const store = new MemoryStore(), results = new CommandResults(store), abort = new AbortController();
-  const task = await results.execute('alice','generic-sensor',command,sync,
+  const task = await results.execute('10000', '28','generic-sensor',command,sync,
     async () => { abort.abort(); },abort.signal);
   assert.equal(task.error?.status,499);
   let sent:any;
-  const later = await results.execute('alice','generic-sensor',command,{mode:'task',timeoutMs:500,waitMs:0},
+  const later = await results.execute('10000', '28','generic-sensor',command,{mode:'task',timeoutMs:500,waitMs:0},
     async c => {sent=c;});
   emit(results,sent,'{}');
   await delay(2);
-  assert.equal((await store.get(later.taskId,'alice'))?.status,'succeeded');
+  assert.equal((await store.get(later.taskId,'10000'))?.status,'succeeded');
 });
 
 test('dispatch failures and shutdown terminate waiting commands', async () => {
   const store = new MemoryStore(), results = new CommandResults(store);
-  const failed = await results.execute('alice','generic-sensor',command,sync,async()=>{throw Error('bad arguments');});
+  const failed = await results.execute('10000', '28','generic-sensor',command,sync,async()=>{throw Error('bad arguments');});
   assert.equal(failed.error?.message,'bad arguments');
-  const task = await results.execute('alice','generic-sensor',command,{mode:'task',timeoutMs:500,waitMs:0},async()=>{});
+  const task = await results.execute('10000', '28','generic-sensor',command,{mode:'task',timeoutMs:500,waitMs:0},async()=>{});
   await results.close();
-  assert.equal((await store.get(task.taskId,'alice'))?.error?.code,50303);
+  assert.equal((await store.get(task.taskId,'10000'))?.error?.code,50303);
 });

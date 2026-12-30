@@ -5,6 +5,7 @@ interface IDeviceShadow extends Document {
   provider: string;
   category: string;
   deviceName?: string;
+  deviceModel?: string;
   metaModel?: Record<string, any>;
   isAccessible?: boolean;
   state: {
@@ -25,6 +26,8 @@ const DeviceShadowSchema = new Schema<IDeviceShadow>({
   deviceId: { type: String, required: true, unique: true },
   provider: { type: String, default: 'unknown' },
   category: { type: String, default: 'unknown' },
+  deviceName: String,
+  deviceModel: String,
   metaModel: { type: Schema.Types.Mixed },
   isAccessible: { type: Boolean, default: false },
   state: {
